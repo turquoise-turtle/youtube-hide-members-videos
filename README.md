@@ -1,68 +1,45 @@
-# YouTube Hide Members Videos
+# YouTube Hide Members and Paid Videos
 
-[![GitHub release](https://img.shields.io/github/v/release/umbertoragone/youtube-hide-members-videos)](https://github.com/umbertoragone/youtube-hide-members-videos/releases)
+A userscript that hides YouTube's members-only and paid content. It is a rewrite of [umbertoragone/youtube-hide-members-videos](https://github.com/umbertoragone/youtube-hide-members-videos), which only handles members videos.
 
-A lightweight userscript that **automatically hides "Members only"** and **"Members first"** videos from all sections of YouTube — including the homepage, search results, subscriptions feed, channel video pages and related/suggested videos in the sidebar.
+It sends nothing anywhere and makes no network requests.
 
-## Features
+## Installing
 
-- Hides **"Members only"** and **"Members first"** videos, plus promotional cards labeled **"YouTube featured"** and **"Try for"**
-- Hides the **"Discover members-only content"** YouTube featured section on the homepage
-- Hides the entire **"Get more from memberships"** homepage banner using its renderer structure and membership links or badge classes, independently of the interface language
-- Hides **"Members-only videos"** and **"Our members"** sections on channel pages
-- Hides channel membership pricing and **Join** buttons on channel and video pages across localized YouTube interfaces
-- Multilingual support — works in 10+ languages
-- Works dynamically with YouTube's modern **Single Page Application (SPA)** behavior
-- Rechecks changed cards and sections as YouTube loads or recycles content
-- Keeps YouTube's DOM nodes intact and restores recycled elements when they no longer contain membership content
-- 100% client‑side — no API calls, no external dependencies
+1. Install a userscript manager such as [Tampermonkey](https://www.tampermonkey.net/) or [Violentmonkey](https://violentmonkey.github.io/). In Chrome, Tampermonkey also needs "Allow User Scripts" switched on in the extension's details page.
+2. Open [hide-members-videos.user.js](https://raw.githubusercontent.com/turquoise-turtle/youtube-hide-members-videos/main/hide-members-videos.user.js) and confirm the install. The manager checks that address for updates.
 
-## How It Works
+If you have umbertoragone's original installed, turn it off: both scripts hide the same things in different ways.
 
-The script monitors YouTube's DOM for badges like:
+## What it hides
 
-```html
-<div class="badge badge-style-type-members-only" aria-label="Members only"></div>
-```
+- videos with a "Members only" or "Members first" badge, in about 85 languages
+- members-only shelves, the members promo on channel pages, the "Members only" filter chip, and the shelf thanking a channel's members
+- the Join button under videos and on channel pages, and the "Join" perks line in the channel header
+- films, shows and channels badged "Pay to watch", "Buy" or "Buy or rent"
+- YouTube Premium promotions on the home page: the "only with YouTube Premium" video shelf and the full-width Premium banner. These are matched by element name (`ytd-brand-video-shelf-renderer`, `ytd-statement-banner-renderer`), so any other YouTube promotion that uses the same shelf or banner is hidden too.
 
-When one is found, it hides the parent video container (e.g. `<ytd-rich-item-renderer>`).
-For YouTube's homepage **"Discover members-only content"** featured section, it hides the whole section container.
-For the **"Get more from memberships"** banner, it hides the whole homepage grid section when its `ytd-brand-video-shelf-renderer` links to `/channel_memberships`, or contains videos that all have a `.ytBadgeShapeMembership` badge. This also handles variants without the membership button. Unrelated brand shelves are preserved; translated headings and aria-labels are not used for this check.
-It keeps watching for new items as YouTube loads more videos dynamically via infinite scroll.
+"Free with ads" titles stay visible.
 
-Changed cards and their enclosing sections are checked once per animation frame. Navigation events trigger a complete scan. Hiding uses a CSS attribute, so YouTube can keep managing its own nodes. Channel sections are hidden only when all their rendered children are membership content, including children inside `dom-repeat` and `ps-dom-repeat`.
-If animation callbacks stall, a 100 ms timer runs the pending check.
+## How it decides
 
-## Installation
+Most reliable first:
 
-### Option 1. Using Tampermonkey (Recommended)
+1. **Badge style.** Most tiles carry YouTube's own data, including each badge's internal style name, which is the same in every language. Members videos use `BADGE_MEMBERS_ONLY`. Paid titles use `BADGE_STYLE_TYPE_YPC`. "Free with ads" uses `BADGE_STYLE_TYPE_YPC` too, so a paid-style badge whose text says "free" is left alone.
+2. **Page structure.** Join buttons, the channel-header perks line, members shelves and the Premium promotions are hidden by CSS rules that match YouTube's element names, not text, so they work in every language.
+3. **Badge text.** Tiles without that data, such as the watch-page sidebar, are matched on the badge's text: "Members only" and its translations, and the exact words "Pay to watch", "Buy", "Rent" and "Buy or rent".
+4. **Older layouts.** These put a membership class on the badge, which a CSS rule hides before any script runs.
 
-[![Install](https://img.shields.io/badge/Install-Tampermonkey-00485B?style=for-the-badge&logo=tampermonkey&logoColor=white)](https://raw.githubusercontent.com/umbertoragone/youtube-hide-members-videos/main/hide-members-videos.user.js)
+The current "Members only" badge has the generic class `ytBadgeShapeCommerce`, which is deliberately not used for video tiles. The class alone does not say whether a badge means members, paid or free.
 
-**Quick install:** Click the button above if you already have Tampermonkey installed.
+A scan runs at most once every 300 ms and takes a few milliseconds. Elements are hidden, never removed, because YouTube reuses tiles for other videos. Anything the scan hid is checked again on each pass and shown if it no longer qualifies.
 
-Or install manually:
+## Testing status
 
-1. Install **[Tampermonkey](https://www.tampermonkey.net/)** for your browser.
-2. Click **Create a new script**.
-3. Paste the contents of [`hide-members-videos.user.js`](./hide-members-videos.user.js).
-4. Save the script and refresh **YouTube**.
+- Checked against live YouTube in October 2026: members-only videos and the "Members only" chip on a channel's Videos tab, "Pay to watch" shows on the Movies & TV page, and an Australian watch page of a "Free with ads" film, where the film and all 20 "Free with ads" recommendations stayed visible.
+- Paid films ("Buy", "Buy or rent") and paid channels were confirmed in the page data as using the paid badge style, but not watched being hidden on screen.
+- The Join-button, perks-line, members-shelf and Premium-promo rules (version 2.0.0) were checked in Chrome against copies of YouTube's page structure, not yet on live YouTube.
 
-### Option 2. Using AdGuard
+## Licence
 
-[![Install](https://img.shields.io/badge/Install-AdGuard-68BC71?style=for-the-badge&logo=adguard&logoColor=white)](https://raw.githubusercontent.com/umbertoragone/youtube-hide-members-videos/main/hide-members-videos.user.js)
-
-**Quick install:** Click the button above if you already have AdGuard installed.
-
-Or install manually:
-
-1. Open AdGuard settings.
-2. Navigate to **Extensions → Userscripts** (or **Filters → Custom** if using the extension).
-3. Click **Add userscript**.
-4. Enter the direct URL to the script: `https://raw.githubusercontent.com/umbertoragone/youtube-hide-members-videos/main/hide-members-videos.user.js`
-5. AdGuard will download and manage the script automatically.
-6. Refresh YouTube to activate it.
-
-## Contributing
-
-Pull requests are welcome. If YouTube changes its layout (again) or you can help add support for another language, please open an issue including an HTML snippet showing the updated badge element or the new section so the selectors can be updated quickly.
+MIT, as for the original. See [LICENSE](LICENSE).

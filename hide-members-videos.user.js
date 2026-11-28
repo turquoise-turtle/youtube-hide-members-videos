@@ -1,499 +1,345 @@
 // ==UserScript==
-// @name         YouTube Hide Members Videos
-// @version      1.2.10
-// @description  Hide all "Members only" or "Members first" videos from YouTube sections, including filter chips and international languages
-// @author       umbertoragone
-// @match        *://*.youtube.com/*
-// @exclude      *://music.youtube.com/*
-// @exclude      *://*.music.youtube.com/*
-// @compatible   chrome
-// @compatible   firefox
-// @compatible   opera
-// @compatible   safari
-// @compatible   edge
-// @downloadURL  https://github.com/umbertoragone/youtube-hide-members-videos/raw/main/hide-members-videos.user.js
-// @updateURL    https://github.com/umbertoragone/youtube-hide-members-videos/raw/main/hide-members-videos.user.js
+// @name         YouTube Hide Members and Paid Videos
+// @namespace    https://github.com/turquoise-turtle/youtube-hide-members-videos
+// @version      2.0.0
+// @description  Hides "Members only" / "Members first" videos, shelves, filter chips and Join buttons, "Pay to watch" / "Buy" / "Buy or rent" films, and YouTube Premium promo shelves. "Free with ads" films stay visible.
+// @author       turquoise-turtle (based on umbertoragone's original)
+// @homepageURL  https://github.com/turquoise-turtle/youtube-hide-members-videos
+// @supportURL   https://github.com/turquoise-turtle/youtube-hide-members-videos/issues
+// @downloadURL  https://raw.githubusercontent.com/turquoise-turtle/youtube-hide-members-videos/main/hide-members-videos.user.js
+// @updateURL    https://raw.githubusercontent.com/turquoise-turtle/youtube-hide-members-videos/main/hide-members-videos.user.js
+// @license      MIT
+// @match        https://www.youtube.com/*
+// @match        https://m.youtube.com/*
 // @grant        none
-// @run-at       document-end
+// @run-at       document-start
 // ==/UserScript==
 
+// A rewrite of umbertoragone/youtube-hide-members-videos. When this was written (October 2026)
+// the original removed nodes and rescanned the whole page on every DOM mutation and every
+// scroll event. Removing nodes
+// YouTube still manages can break its recycled lists, and the rescans were the main cost. This
+// version hides rather than removes, and runs one throttled scan at most every 300 ms.
+
 (() => {
-  "use strict";
+    "use strict";
 
-  const BADGE_SELECTORS =
-    ".badge-style-type-members-only, .badge-style-type-members-first, .yt-badge-shape--membership, .yt-badge-shape--commerce, .ytBadgeShapeMembership, badge-shape.ytBadgeShapeMembership";
+    const ATTR = "data-hide-members";
 
-  const RICH_ITEM_SELECTOR = "ytd-rich-item-renderer";
-  const VIDEO_CONTAINER_SELECTOR =
-    "ytd-grid-video-renderer, ytd-video-renderer, yt-lockup-view-model";
+    // Older layouts set a membership-specific class on the badge, so CSS can hide those tiles
+    // before the first scan. The current layout renders "Members only" with the generic
+    // ytBadgeShapeCommerce class, which is deliberately not matched here: the class alone does
+    // not say whether the badge means members, paid or free with ads.
+    const BADGE = [
+        ".badge-style-type-members-only",
+        ".badge-style-type-members-first",
+        ".yt-badge-shape--membership",
+        ".ytBadgeShapeMembership"
+    ].join(", ");
 
-  const MEMBER_PROMO_SELECTOR = "ytd-brand-video-singleton-renderer";
-  const HOME_PROMO_SECTION_SELECTOR =
-    "ytd-rich-grid-renderer > #contents > ytd-rich-section-renderer";
-  const HOME_PROMO_SHELF_SELECTOR =
-    ":scope > #content > ytd-brand-video-shelf-renderer";
-  const SECTION_CONTAINER_SELECTOR = "ytd-rich-section-renderer";
-  const SHELF_SELECTOR = "ytd-shelf-renderer";
-  const SHELF_TEXT_SELECTOR = "#title, #subtitle, a[title]";
+    // Outermost first: hiding the grid cell avoids leaving an empty gap in the grid.
+    const CONTAINERS = [
+        "ytd-rich-item-renderer",
+        "ytd-grid-video-renderer",
+        "ytd-video-renderer",
+        "ytd-compact-video-renderer",
+        "ytd-grid-movie-renderer",
+        "ytd-movie-renderer",
+        "ytd-compact-movie-renderer",
+        "ytd-grid-show-renderer",
+        "ytd-show-renderer",
+        "ytd-grid-channel-renderer",
+        "ytd-playlist-video-renderer",
+        "ytd-playlist-panel-video-renderer",
+        "ytm-video-with-context-renderer",
+        "ytm-compact-video-renderer",
+        "yt-lockup-view-model"
+    ];
 
-  const CHANNEL_ATTRIBUTION_SELECTOR =
-    "yt-attribution-view-model.ytPageHeaderViewModelAttribution";
-  const WATCH_PAGE_JOIN_BUTTON_SELECTOR =
-    "ytd-watch-metadata #owner #sponsor-button";
-  const CHANNEL_ACTIONS_SELECTOR =
-    "yt-flexible-actions-view-model.ytPageHeaderViewModelFlexibleActions";
-  const MEMBER_RECOGNITION_SELECTOR = "ytd-recognition-shelf-renderer";
-  const CHANNEL_SECTION_SELECTOR =
-    'ytd-item-section-renderer[page-subtype="channels"]';
+    // Polymer tiles carry their renderer data as element.data, including each badge's internal
+    // style name, which is the same in every language. Lockups in the watch-page sidebar do not,
+    // so those fall back to the badge text.
+    const DATA_CONTAINERS = CONTAINERS.filter((selector) => selector.startsWith("ytd-")).join(", ");
 
-  const MEMBERS_CHIP_SELECTOR = "ytChipBarViewModelChipWrapper";
+    // Seen live in October 2026: BADGE_MEMBERS_ONLY on channel pages, and BADGE_STYLE_TYPE_YPC
+    // ("YouTube paid content") for Pay to watch, Buy, and Buy or rent on the Movies page.
+    const MEMBERS_STYLE = /^BADGE(_STYLE_TYPE)?_MEMBERS/;
+    const PAID_STYLE = /^BADGE(_STYLE_TYPE)?_YPC/;
 
-  // International member badge texts (lowercase for matching)
-  const MEMBER_TEXTS = [
-    "slegs lede", // af — Afrikaans
-    "yalnız üzvlər", // az — Azerbaijani
-    "khusus pelanggan", // id — Indonesian
-    "ahli sahaja", // ms — Malay
-    "samo za članove", // Bosnian, Croatian, Serbian
-    "només per a abonats", // ca — Catalan
-    "pouze členové", // cs — Czech
-    "kun for medlemmer", // da — Danish
-    "nur für kanalmitglieder", // de — German
-    "nur für mitglieder", // German
-    "ainult liikmetele", // et — Estonian
-    "members only", // English (India, UK, US)
-    "members first", // English
-    "videos available to members", // English
-    "members-only", // English
-    "solo para miembros", // es — Spanish (Spain)
-    "solo miembros", // Spanish (Latin America, US)
-    "miembros del canal", // Spanish
-    "kideentzat soilik", // eu — Basque
-    "mga miyembro lang", // fil — Filipino
-    "réservé aux membres", // fr — French
-    "réservée aux membres", // fr-CA — French (Canada)
-    "membres uniquement", // French
-    "abonnés uniquement", // French
-    "só membros", // gl — Galician
-    "amalungu kuphela", // zu — Zulu
-    "meðlimir eingöngu", // is — Icelandic
-    "riservato agli abbonati", // it — Italian
-    "anteprima per abbonati", // Italian
-    "solo per abbonati", // Italian
-    "membri", // Italian
-    "abbonati", // Italian
-    "solo abbonati", // Italian
-    "wanachama pekee", // sw — Swahili
-    "tikai dalībniekiem", // lv — Latvian
-    "tik nariams", // lt — Lithuanian
-    "csak tagoknak", // hu — Hungarian
-    "alleen voor leden", // nl — Dutch
-    "bare medlemmer", // no — Norwegian
-    "faqat homiylar", // uz — Uzbek
-    "tylko wspierający", // pl — Polish
-    "apenas apoiantes", // pt-PT — Portuguese (Portugal)
-    "só para membros", // pt — Portuguese (Brazil)
-    "membros", // Portuguese
-    "membros exclusivos", // Portuguese
-    "numai pentru membri", // ro — Romanian
-    "vetëm anëtarët", // sq — Albanian
-    "len pre členov", // sk — Slovak
-    "samo člani", // sl — Slovenian
-    "vain jäsenille", // fi — Finnish
-    "endast medlemmar", // sv — Swedish
-    "chỉ dành cho hội viên", // vi — Vietnamese
-    "üyelere özel", // tr — Turkish
-    "μόνο για συνδρομητές", // el — Greek
-    "միայն անդամների համար", // hy — Armenian
-    "בלעדי למועדון", // iw — Hebrew
-    "صرف اراکین", // ur — Urdu
-    "الأعضاء فقط", // ar — Arabic
-    "مختص اعضا", // fa — Persian
-    "सदस्यहरू मात्र", // ne — Nepali
-    "फक्त सदस्य", // mr — Marathi
-    "सिर्फ़ सदस्यों के लिए", // hi — Hindi
-    "কেৱল সদস্যৰ বাবে", // as — Assamese
-    "শুধুমাত্র মেম্বারদের জন্য", // bn — Bengali
-    "ਸਿਰਫ਼ ਮੈਂਬਰ", // pa — Punjabi
-    "માત્ર સભ્યો", // gu — Gujarati
-    "କେବଳ ସଦସ୍ୟମାନେ", // or — Odia
-    "உறுப்பினர்களுக்கு மட்டும்", // ta — Tamil
-    "మెంబర్‌లు మాత్రమే", // te — Telugu
-    "ಸದಸ್ಯರು ಮಾತ್ರ", // kn — Kannada
-    "അംഗങ്ങൾക്ക് മാത്രം", // ml — Malayalam
-    "සාමාජිකයින් පමණි", // si — Sinhala
-    "เฉพาะสมาชิก", // th — Thai
-    "ສະມາຊິກເທົ່ານັ້ນ", // lo — Lao
-    "အဖွဲ့ဝင်သီးသန့်", // my — Burmese
-    "მხოლოდ წევრებისთვის", // ka — Georgian
-    "አባላት ብቻ", // am — Amharic
-    "សមាជិកតែប៉ុណ្ណោះ", // km — Khmer
-    "会员专享", // zh-CN — Chinese (Simplified)
-    "頻道會員專屬", // zh-TW — Chinese (Traditional)
-    "僅限會員", // zh-HK — Chinese (Hong Kong)
-    "メンバー限定", // ja — Japanese
-    "회원 전용", // ko — Korean
-    "члены канала", // Russian
-  ];
+    // "Free with ads" shares BADGE_STYLE_TYPE_YPC with paid titles (seen October 2026), so only
+    // its text keeps it visible.
+    const FREE_TEXT = /\b(free|gratis|gratuit|kostenlos|gratuito)\b/i;
 
-  function isMemberText(text) {
-    if (!text) return false;
-    const lower = text.toLowerCase().trim();
-    return MEMBER_TEXTS.some((memberText) => lower.includes(memberText));
-  }
+    // Matched against the whole, short text of a badge, chip or shelf title, never against video
+    // titles. Most translations come from upstream v1.2.10. Its single words "membri", "abbonati"
+    // and "membros" are left out: they also mean "members"/"subscribers" in ordinary shelf titles.
+    const MEMBER_TEXTS = [
+        "members only", // English
+        "members-only",
+        "members first",
+        "videos available to members",
+        "slegs lede", // Afrikaans
+        "yalnız üzvlər", // Azerbaijani
+        "khusus pelanggan", // Indonesian
+        "ahli sahaja", // Malay
+        "samo za članove", // Bosnian, Croatian, Serbian
+        "només per a abonats", // Catalan
+        "pouze členové", // Czech
+        "kun for medlemmer", // Danish
+        "nur für kanalmitglieder", // German
+        "nur für mitglieder",
+        "ainult liikmetele", // Estonian
+        "solo para miembros", // Spanish (Spain)
+        "solo miembros", // Spanish (Latin America)
+        "miembros del canal",
+        "kideentzat soilik", // Basque
+        "mga miyembro lang", // Filipino
+        "réservé aux membres", // French
+        "réservée aux membres", // French (Canada)
+        "membres uniquement",
+        "abonnés uniquement",
+        "só membros", // Galician
+        "amalungu kuphela", // Zulu
+        "meðlimir eingöngu", // Icelandic
+        "riservato agli abbonati", // Italian
+        "anteprima per abbonati",
+        "solo per abbonati",
+        "solo abbonati",
+        "wanachama pekee", // Swahili
+        "tikai dalībniekiem", // Latvian
+        "tik nariams", // Lithuanian
+        "csak tagoknak", // Hungarian
+        "alleen voor leden", // Dutch
+        "bare medlemmer", // Norwegian
+        "faqat homiylar", // Uzbek
+        "tylko wspierający", // Polish
+        "apenas apoiantes", // Portuguese (Portugal)
+        "só para membros", // Portuguese (Brazil)
+        "somente membros",
+        "exclusivo para membros",
+        "membros exclusivos",
+        "numai pentru membri", // Romanian
+        "vetëm anëtarët", // Albanian
+        "len pre členov", // Slovak
+        "samo člani", // Slovenian
+        "vain jäsenille", // Finnish
+        "endast medlemmar", // Swedish
+        "chỉ dành cho hội viên", // Vietnamese
+        "üyelere özel", // Turkish
+        "μόνο για συνδρομητές", // Greek
+        "только для спонсоров", // Russian
+        "члены канала",
+        "միայն անդամների համար", // Armenian
+        "בלעדי למועדון", // Hebrew
+        "صرف اراکین", // Urdu
+        "الأعضاء فقط", // Arabic
+        "مختص اعضا", // Persian
+        "सदस्यहरू मात्र", // Nepali
+        "फक्त सदस्य", // Marathi
+        "सिर्फ़ सदस्यों के लिए", // Hindi
+        "কেৱল সদস্যৰ বাবে", // Assamese
+        "শুধুমাত্র মেম্বারদের জন্য", // Bengali
+        "ਸਿਰਫ਼ ਮੈਂਬਰ", // Punjabi
+        "માત્ર સભ્યો", // Gujarati
+        "କେବଳ ସଦସ୍ୟମାନେ", // Odia
+        "உறுப்பினர்களுக்கு மட்டும்", // Tamil
+        "మెంబర్‌లు మాత్రమే", // Telugu
+        "ಸದಸ್ಯರು ಮಾತ್ರ", // Kannada
+        "അംഗങ്ങൾക്ക് മാത്രം", // Malayalam
+        "සාමාජිකයින් පමණි", // Sinhala
+        "เฉพาะสมาชิก", // Thai
+        "ສະມາຊິກເທົ່ານັ້ນ", // Lao
+        "အဖွဲ့ဝင်သီးသန့်", // Burmese
+        "მხოლოდ წევრებისთვის", // Georgian
+        "አባላት ብቻ", // Amharic
+        "សមាជិកតែប៉ុណ្ណោះ", // Khmer
+        "会员专享", // Chinese (Simplified)
+        "頻道會員專屬", // Chinese (Traditional)
+        "僅限會員", // Chinese (Hong Kong)
+        "メンバー限定", // Japanese
+        "チャンネル メンバー",
+        "会員限定",
+        "회원 전용" // Korean
+    ];
 
-  // Keep YouTube's managed children intact during SPA reconciliation.
-  // Recheck changed content because YouTube recycles these nodes.
-  const HIDDEN_ATTRIBUTE = "data-youtube-hide-members";
-  const style = document.createElement("style");
-  style.textContent = `[${HIDDEN_ATTRIBUTE}] { display: none !important; }`;
-  (document.head || document.documentElement).appendChild(style);
-  const hiddenElements = new Set(
-    document.querySelectorAll(`[${HIDDEN_ATTRIBUTE}]`)
-  );
-  let targets = new Set();
+    // Exact matches only: "Buy" as a substring would catch far too much.
+    const PAID_TEXTS = ["pay to watch", "buy", "buy or rent", "rent", "rent or buy"];
 
-  const SCAN_ROOT_SELECTOR = [
-    RICH_ITEM_SELECTOR,
-    VIDEO_CONTAINER_SELECTOR,
-    MEMBER_PROMO_SELECTOR,
-    SECTION_CONTAINER_SELECTOR,
-    SHELF_SELECTOR,
-    MEMBER_RECOGNITION_SELECTOR,
-    "ytd-item-section-renderer",
-    "yt-attribution-view-model",
-    "yt-flexible-actions-view-model",
-    "ytd-watch-metadata",
-    `.${MEMBERS_CHIP_SELECTOR}`,
-    `[${HIDDEN_ATTRIBUTE}]`,
-  ].join(", ");
+    const normalise = (text) => (text || "").toLowerCase().replace(/\s+/g, " ").trim();
 
-  function findAll(root, selector) {
-    const matches = Array.from(root.querySelectorAll(selector));
-    if (root.nodeType === 1 && root.matches(selector)) matches.unshift(root);
-    return matches;
-  }
-
-  function hideElement(element) {
-    if (element?.isConnected) targets.add(element);
-  }
-
-  function getHideContainer(element) {
-    const promo = element.closest(MEMBER_PROMO_SELECTOR);
-    if (promo) {
-      return promo.closest(SECTION_CONTAINER_SELECTOR) || promo;
-    }
-
-    return (
-      element.closest(RICH_ITEM_SELECTOR) ||
-      element.closest(VIDEO_CONTAINER_SELECTOR)
-    );
-  }
-
-  function removeMemberShelves(root) {
-    const shelves = findAll(root, SHELF_SELECTOR);
-    for (const shelf of shelves) {
-      const text = Array.from(shelf.querySelectorAll(SHELF_TEXT_SELECTOR))
-        .map(
-          (element) =>
-            `${element.textContent || ""} ${element.getAttribute("title") || ""}`
-        )
-        .join(" ");
-
-      if (isMemberText(text)) {
-        hideMemberShelf(shelf);
-      }
-    }
-  }
-
-  function removeHomeMembershipPromos(root) {
-    const sections = findAll(root, HOME_PROMO_SECTION_SELECTOR);
-    for (const section of sections) {
-      const shelf = section.querySelector(HOME_PROMO_SHELF_SELECTOR);
-      if (!shelf) continue;
-
-      // Brand shelves also promote other content. The memberships destination
-      // identifies this promotion without relying on translated text or labels.
-      const hasMembershipLink = Array.from(shelf.querySelectorAll("a[href]"))
-        .some((link) => {
-          try {
-            const url = new URL(link.getAttribute("href"), window.location.href);
-            return (
-              url.origin === window.location.origin &&
-              url.pathname === "/channel_memberships"
-            );
-          } catch {
-            return false;
-          }
-        });
-      // Some live variants omit the memberships CTA entirely. Only treat a
-      // badge-based shelf as a membership promotion when every video is marked.
-      const videos = Array.from(shelf.querySelectorAll("ytd-rich-grid-media"));
-      const hasOnlyMemberVideos = videos.length > 0 && videos.every((video) =>
-        video.querySelector(".ytBadgeShapeMembership")
-      );
-      if (hasMembershipLink || hasOnlyMemberVideos) {
-        hideElement(section);
-      }
-    }
-  }
-
-  function hideMemberShelf(shelf) {
-    hideElement(shelf);
-  }
-
-  function renderedChildren(container) {
-    const children = [];
-    for (const child of container.children) {
-      if (child.matches("template")) continue;
-      if (child.matches("dom-repeat, ps-dom-repeat")) {
-        children.push(...renderedChildren(child));
-      } else {
-        children.push(child);
-      }
-    }
-    return children;
-  }
-
-  function hideMemberSections(root) {
-    for (const section of findAll(root, CHANNEL_SECTION_SELECTOR)) {
-      const contents = section.querySelector(":scope > #contents");
-      if (!contents) continue;
-      // Repeats can contain public content as well as membership shelves.
-      const children = renderedChildren(contents);
-      if (children.length && children.every((child) => targets.has(child))) {
-        hideElement(section);
-      }
-    }
-  }
-
-  function removeChannelMembershipPromos(root) {
-    const attributions = findAll(root, CHANNEL_ATTRIBUTION_SELECTOR);
-    for (const attribution of attributions) {
-      if (attribution.querySelector("badge-shape.ytBadgeShapeCommerce")) {
-        hideElement(attribution);
-      }
-    }
-
-    // Subscribe has a dedicated host. The membership Join action is the
-    // separate generic button-view-model, independent of its translated text.
-    const actionRows = findAll(root, CHANNEL_ACTIONS_SELECTOR);
-    for (const actionRow of actionRows) {
-      const actions = actionRow.querySelectorAll(
-        ".ytFlexibleActionsViewModelAction"
-      );
-      for (const action of actions) {
-        const isGenericButtonAction =
-          action.querySelector(":scope > button-view-model") &&
-          !action.querySelector("yt-subscribe-button-view-model");
-        const membershipLink = Array.from(
-          action.querySelectorAll("a[href]")
-        ).some((link) => {
-          try {
-            const url = new URL(link.getAttribute("href"), window.location.href);
-            return (
-              url.origin === window.location.origin &&
-              (url.pathname === "/channel_memberships" ||
-                url.pathname.endsWith("/join"))
-            );
-          } catch {
-            return false;
-          }
-        });
-
-        if (isGenericButtonAction || membershipLink) {
-          hideElement(action);
-        }
-      }
-    }
-
-    const recognitionShelves = findAll(root, MEMBER_RECOGNITION_SELECTOR);
-    for (const shelf of recognitionShelves) {
-      hideMemberShelf(shelf);
-    }
-  }
-
-  function removeWatchPageJoinButton(root) {
-    // The watch DOM stays mounted after the URL changes during SPA navigation.
-    const joinButtons = findAll(root, WATCH_PAGE_JOIN_BUTTON_SELECTOR);
-    for (const button of joinButtons) {
-      hideElement(button);
-    }
-  }
-
-  function scanContent(root) {
-    removeHomeMembershipPromos(root);
-    removeChannelMembershipPromos(root);
-    removeWatchPageJoinButton(root);
-    removeMemberShelves(root);
-
-    // Hide member-only promotional lockups identified by both labels.
-    const lockups = findAll(root, "yt-lockup-view-model");
-    for (const lockup of lockups) {
-      const text = (lockup.textContent || "").toLowerCase();
-      if (text.includes("youtube featured") && text.includes("try for")) {
-        hideElement(lockup);
-      }
-    }
-
-    // Find the regular badge elements first
-    const badges = findAll(root, BADGE_SELECTORS);
-    for (const badge of badges) {
-      const container = getHideContainer(badge);
-      hideElement(container);
-    }
-
-    // Find yt-badge-view-model elements with member text
-    const textBadges = findAll(root, "yt-badge-view-model");
-    for (const badge of textBadges) {
-      const text = badge.textContent;
-      if (isMemberText(text)) {
-        const container = getHideContainer(badge);
-        hideElement(container);
-      }
-    }
-
-    // Find badge shapes with member text (newer structures)
-    const badgeShapes = findAll(root, "badge-shape, yt-badge-shape");
-    for (const badgeShape of badgeShapes) {
-      const text = `${badgeShape.textContent || ""} ${
-        badgeShape.getAttribute("aria-label") || ""
-      }`;
-      if (
-        badgeShape.classList.contains("ytBadgeShapeMembership") ||
-        isMemberText(text)
-      ) {
-        const container = getHideContainer(badgeShape);
-        hideElement(container);
-      }
-    }
-
-    // Hide "Members only" filter chips in the chip bar
-    const chipWrappers = findAll(root, `.${MEMBERS_CHIP_SELECTOR}`);
-    for (const wrapper of chipWrappers) {
-      const chipButton = wrapper.querySelector('button[role="tab"]');
-      if (chipButton) {
-        const ariaLabel = chipButton.getAttribute("aria-label");
-        const chipText = chipButton.textContent;
-        if (isMemberText(ariaLabel) || isMemberText(chipText)) {
-          hideElement(wrapper);
-        }
-      }
-    }
-
-    hideMemberSections(root);
-  }
-
-  function isInRoots(element, roots) {
-    for (let node = element; node; node = node.parentNode) {
-      if (roots.has(node)) return true;
-    }
-    return false;
-  }
-
-  function hideMembersVideos(roots = new Set([document])) {
-    targets = new Set();
-    for (const root of roots) scanContent(root);
-    for (const element of hiddenElements) {
-      if (!element.isConnected || (isInRoots(element, roots) && !targets.has(element))) {
-        element.removeAttribute(HIDDEN_ATTRIBUTE);
-        hiddenElements.delete(element);
-      }
-    }
-    for (const element of targets) {
-      hiddenElements.add(element);
-      if (!element.hasAttribute(HIDDEN_ATTRIBUTE)) {
-        element.setAttribute(HIDDEN_ATTRIBUTE, "");
-      }
-    }
-  }
-
-  let scheduled = false;
-  let fullScan = false;
-  const pendingRoots = new Set();
-
-  function requestScan() {
-    if (scheduled) return;
-    scheduled = true;
-    let pending = true;
-    let frame;
-    let timer;
-    const flush = () => {
-      if (!pending) return;
-      pending = false;
-      scheduled = false;
-      window.clearTimeout(timer);
-      window.cancelAnimationFrame?.(frame);
-      const roots = fullScan ? new Set([document]) : new Set(
-        Array.from(pendingRoots).filter((root) =>
-          root.isConnected && !isInRoots(root.parentNode, pendingRoots)
-        )
-      );
-      fullScan = false;
-      pendingRoots.clear();
-      hideMembersVideos(roots);
+    const isMemberText = (text) => {
+        const lower = normalise(text);
+        return lower.length > 0 && lower.length < 80 && MEMBER_TEXTS.some((memberText) => lower.includes(memberText));
     };
-    // YouTube can delay animation callbacks even on a visible page.
-    timer = window.setTimeout(flush, 100);
-    frame = window.requestAnimationFrame(flush);
-  }
 
-  function scheduleHideMembers() {
-    fullScan = true;
-    pendingRoots.clear();
-    requestScan();
-  }
+    const isPaidText = (text) => PAID_TEXTS.includes(normalise(text));
 
-  function getScanRoot(element) {
-    let root = null;
-    // Include enclosing shelves and sections when a video badge changes.
-    for (let match = element.closest(SCAN_ROOT_SELECTOR); match;
-      match = match.parentElement?.closest(SCAN_ROOT_SELECTOR)) {
-      root = match;
-    }
-    return root;
-  }
+    // Rich-grid sections that are YouTube's own promotions rather than recommendations: the
+    // members promo on channel pages, and the YouTube Premium shelf and banner seen on the
+    // signed-in home page in November 2026 (both badged "YouTube featured"). Matched by element
+    // name, not text, so this works in every language.
+    const PROMO_SECTIONS = [
+        "ytd-brand-video-singleton-renderer",
+        "ytd-brand-video-shelf-renderer",
+        "ytd-statement-banner-renderer"
+    ];
 
-  function queueRoot(root) {
-    if (!fullScan) pendingRoots.add(root);
-    requestScan();
-  }
+    // Membership upsells outside video tiles, from upstream v1.2.10 (October 2026). They are
+    // matched by page structure, not text, so they work in every language. Plain CSS also keeps
+    // them hidden on the watch page, which YouTube keeps mounted across in-app navigation.
+    const CHANNEL_ACTION = ".ytPageHeaderViewModelFlexibleActions .ytFlexibleActionsViewModelAction";
+    const MEMBERSHIP_PROMOS = [
+        // Join button beside Subscribe under the video.
+        "ytd-watch-metadata #owner #sponsor-button",
+        // Join button in the channel header. It is a plain button that opens a dialog. Subscribe
+        // has its own element, and the owner's Customize channel and Manage videos buttons are
+        // links, so neither matches. Upstream hides links too; that would hide the owner's buttons.
+        CHANNEL_ACTION + ":has(> button-view-model):not(:has(yt-subscribe-button-view-model, a[href]))",
+        CHANNEL_ACTION + ":has(a[href$=\"/join\"], a[href*=\"/join?\"], a[href*=\"/channel_memberships\"])",
+        // "Join" perks line in the channel header.
+        "yt-attribution-view-model.ytPageHeaderViewModelAttribution:has(badge-shape.ytBadgeShapeCommerce)",
+        // Shelf thanking a channel's members.
+        "ytd-recognition-shelf-renderer"
+    ];
 
-  const observer = new MutationObserver((records) => {
-    if (fullScan) return;
-    for (const record of records) {
-      const element = record.target.nodeType === 1
-        ? record.target : record.target.parentElement;
-      if (!element?.isConnected) continue;
-      const root = getScanRoot(element);
-      if (root) {
-        queueRoot(root);
-      } else if (record.type === "childList") {
-        for (const node of record.addedNodes) {
-          if (node.nodeType === 1 && node.isConnected &&
-              (node.matches(SCAN_ROOT_SELECTOR) || node.querySelector(SCAN_ROOT_SELECTOR))) {
-            queueRoot(getScanRoot(node) || node);
-          }
+    // One rule per selector: a browser drops a whole rule if any selector in its list is one it
+    // cannot parse, which would otherwise switch off every rule at once.
+    const css = [
+        ...CONTAINERS.map((container) => container + ":has(" + BADGE + ")"),
+        ...PROMO_SECTIONS.map((section) => "ytd-rich-section-renderer:has(" + section + ")"),
+        ...MEMBERSHIP_PROMOS,
+        "[" + ATTR + "]"
+    ].map((selector) => selector + " { display: none !important; }").join("\n");
+
+    const addStyle = () => {
+        const style = document.createElement("style");
+        style.textContent = css;
+        (document.head || document.documentElement).appendChild(style);
+    };
+
+    // Covers both badge shapes: badgeViewModel { badgeStyle, badgeText } and the older
+    // metadataBadgeRenderer { style, label }.
+    const badgeHides = (node) => {
+        const style = typeof node.badgeStyle === "string" ? node.badgeStyle : typeof node.style === "string" ? node.style : "";
+        if (!style.startsWith("BADGE")) {
+            return false;
         }
-        if (record.removedNodes.length && hiddenElements.size) requestScan();
-      } else if (record.attributeName === "id" && element.querySelector(SCAN_ROOT_SELECTOR)) {
-        queueRoot(element);
-      }
-    }
-  });
-  observer.observe(document.documentElement, {
-    childList: true,
-    subtree: true,
-    characterData: true,
-    attributes: true,
-    attributeFilter: ["class", "aria-label", "title", "href", "id", "role", "page-subtype"],
-  });
+        if (MEMBERS_STYLE.test(style)) {
+            return true;
+        }
+        const text = node.badgeText || node.label || "";
+        return PAID_STYLE.test(style) && !FREE_TEXT.test(text);
+    };
 
-  window.addEventListener("yt-navigate-finish", scheduleHideMembers);
-  window.addEventListener("yt-page-data-updated", scheduleHideMembers);
-  window.addEventListener("popstate", scheduleHideMembers);
-  window.addEventListener("pageshow", scheduleHideMembers);
+    // Keyed by the data object, not the element: when YouTube reuses a tile for another video it
+    // assigns a new data object, so a stale answer is never reused.
+    const dataVerdicts = new WeakMap();
 
-  console.log("[YouTube Hide Members Videos] Loaded and hiding member videos");
-  hideMembersVideos();
+    const dataHides = (data) => {
+        if (dataVerdicts.has(data)) {
+            return dataVerdicts.get(data);
+        }
+        let found = false;
+        const walk = (node, depth) => {
+            if (found || !node || typeof node !== "object" || depth > 40) {
+                return;
+            }
+            if (badgeHides(node)) {
+                found = true;
+                return;
+            }
+            for (const value of Object.values(node)) {
+                walk(value, depth + 1);
+            }
+        };
+        walk(data, 0);
+        dataVerdicts.set(data, found);
+        return found;
+    };
+
+    const hideContainerOf = (element) => {
+        for (const selector of CONTAINERS) {
+            const container = element.closest(selector);
+            if (container) {
+                return container;
+            }
+        }
+        return null;
+    };
+
+    // Anything this scan hid is checked again on every pass and shown if it no longer qualifies,
+    // because YouTube reuses tiles for different videos.
+    let hidden = new Set();
+
+    const scan = () => {
+        const nowHidden = new Set();
+        const mark = (element) => {
+            if (element) {
+                nowHidden.add(element);
+            }
+        };
+
+        for (const tile of document.querySelectorAll(DATA_CONTAINERS)) {
+            const data = tile.data;
+            if (data && typeof data === "object" && dataHides(data)) {
+                mark(tile);
+            }
+        }
+
+        for (const badge of document.querySelectorAll("badge-shape, yt-badge-shape, yt-badge-view-model, .badge-shape-wiz__text, ytd-badge-supported-renderer .badge")) {
+            const text = badge.textContent;
+            const label = badge.getAttribute("aria-label");
+            if (isMemberText(text) || isMemberText(label) || isPaidText(text) || isPaidText(label)) {
+                mark(hideContainerOf(badge));
+            }
+        }
+
+        for (const shelf of document.querySelectorAll("ytd-shelf-renderer, ytd-rich-section-renderer, ytd-reel-shelf-renderer")) {
+            const title = shelf.querySelector("#title, #title-text, h2");
+            if (title && isMemberText(title.textContent)) {
+                mark(shelf);
+            }
+        }
+
+        for (const chip of document.querySelectorAll("yt-chip-cloud-chip-renderer, .ytChipBarViewModelChipWrapper, chip-shape")) {
+            if (isMemberText(chip.textContent) || isMemberText(chip.getAttribute("aria-label"))) {
+                mark(chip);
+            }
+        }
+
+        for (const element of hidden) {
+            if (!nowHidden.has(element)) {
+                element.removeAttribute(ATTR);
+            }
+        }
+        for (const element of nowHidden) {
+            if (!element.hasAttribute(ATTR)) {
+                element.setAttribute(ATTR, "");
+            }
+        }
+        hidden = nowHidden;
+    };
+
+    // Mutations arrive in bursts of hundreds while YouTube renders; run at most one scan per
+    // interval, plus one trailing scan so the last change in a burst is never missed.
+    const MIN_INTERVAL_MS = 300;
+    let lastRun = 0;
+    let timer = null;
+    const schedule = () => {
+        if (timer !== null) {
+            return;
+        }
+        const wait = Math.max(0, lastRun + MIN_INTERVAL_MS - Date.now());
+        timer = setTimeout(() => {
+            timer = null;
+            lastRun = Date.now();
+            scan();
+        }, wait);
+    };
+
+    addStyle();
+    // The scan's own attribute writes are not observed (no attributes option), so it cannot loop.
+    new MutationObserver(schedule).observe(document.documentElement, { childList: true, subtree: true, characterData: true });
+    document.addEventListener("yt-navigate-finish", schedule);
+    schedule();
 })();
