@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         YouTube Hide Members and Paid Videos
 // @namespace    https://github.com/turquoise-turtle/youtube-hide-members-videos
-// @version      2.0.0
-// @description  Hides "Members only" / "Members first" videos, shelves, filter chips and Join buttons, "Pay to watch" / "Buy" / "Buy or rent" films, and YouTube Premium promo shelves. "Free with ads" films stay visible.
+// @version      2.1.0
+// @description  Hides "Members only" / "Members first" videos, shelves, filter chips and Join buttons, "Pay to watch" / "Buy" / "Buy or rent" films, Primetime Channels titles such as Crunchyroll, and YouTube Premium promo shelves. "Free with ads" films stay visible.
 // @author       turquoise-turtle (based on umbertoragone's original)
 // @homepageURL  https://github.com/turquoise-turtle/youtube-hide-members-videos
 // @supportURL   https://github.com/turquoise-turtle/youtube-hide-members-videos/issues
@@ -56,15 +56,29 @@
         "yt-lockup-view-model"
     ];
 
-    // Polymer tiles carry their renderer data as element.data, including each badge's internal
-    // style name, which is the same in every language. Lockups in the watch-page sidebar do not,
-    // so those fall back to the badge text.
+    // Tiles carry their renderer data, including each badge's internal style name, which is the
+    // same in every language. Polymer tiles (ytd-*) expose it as element.data. Lockups, such as
+    // the watch-page sidebar, expose it through element.rawProps.data(), seen December 2026; if
+    // that goes away they fall back to the badge text.
     const DATA_CONTAINERS = CONTAINERS.filter((selector) => selector.startsWith("ytd-")).join(", ");
+
+    const lockupData = (lockup) => {
+        try {
+            return typeof lockup.rawProps?.data === "function" ? lockup.rawProps.data() : null;
+        } catch {
+            return null;
+        }
+    };
 
     // Seen live in October 2026: BADGE_MEMBERS_ONLY on channel pages, and BADGE_STYLE_TYPE_YPC
     // ("YouTube paid content") for Pay to watch, Buy, and Buy or rent on the Movies page.
     const MEMBERS_STYLE = /^BADGE(_STYLE_TYPE)?_MEMBERS/;
     const PAID_STYLE = /^BADGE(_STYLE_TYPE)?_YPC/;
+
+    // Primetime Channels titles (Crunchyroll and similar add-on subscriptions) carry a blue badge
+    // with a lock icon and the channel's name, seen December 2026. The lock is required so that
+    // any other blue-icon badge stays visible.
+    const LOCKED_STYLE = /^BADGE(_STYLE_TYPE)?_SIMPLE_BLUE_ICON$/;
 
     // "Free with ads" shares BADGE_STYLE_TYPE_YPC with paid titles (seen October 2026), so only
     // its text keeps it visible.
@@ -227,6 +241,10 @@
         if (MEMBERS_STYLE.test(style)) {
             return true;
         }
+        const icon = node.icon?.iconType || node.iconName || node.ytIcon?.sources?.[0]?.clientResource?.imageName;
+        if (LOCKED_STYLE.test(style) && icon === "LOCK") {
+            return true;
+        }
         const text = node.badgeText || node.label || "";
         return PAID_STYLE.test(style) && !FREE_TEXT.test(text);
     };
@@ -283,6 +301,13 @@
             const data = tile.data;
             if (data && typeof data === "object" && dataHides(data)) {
                 mark(tile);
+            }
+        }
+
+        for (const lockup of document.querySelectorAll("yt-lockup-view-model")) {
+            const data = lockupData(lockup);
+            if (data && typeof data === "object" && dataHides(data)) {
+                mark(hideContainerOf(lockup));
             }
         }
 
