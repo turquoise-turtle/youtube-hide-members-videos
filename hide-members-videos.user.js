@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Hide Members and Paid Videos
 // @namespace    https://github.com/turquoise-turtle/youtube-hide-members-videos
-// @version      2.1.0
+// @version      2.1.1
 // @description  Hides "Members only" / "Members first" videos, shelves, filter chips and Join buttons, "Pay to watch" / "Buy" / "Buy or rent" films, Primetime Channels titles such as Crunchyroll, and YouTube Premium promo shelves. "Free with ads" films stay visible.
 // @author       turquoise-turtle (based on umbertoragone's original)
 // @homepageURL  https://github.com/turquoise-turtle/youtube-hide-members-videos
@@ -79,6 +79,12 @@
     // with a lock icon and the channel's name, seen December 2026. The lock is required so that
     // any other blue-icon badge stays visible.
     const LOCKED_STYLE = /^BADGE(_STYLE_TYPE)?_SIMPLE_BLUE_ICON$/;
+
+    // The same lock badge as rendered, for tiles whose data cannot be read or no longer names
+    // the icon where badgeHides looks. A Paramount+ film on the signed-in home page was still
+    // showing under 2.1.0 (December 2026). Matched on the start of the 12 px lock icon's path,
+    // so it works in every language but breaks if YouTube redraws the icon.
+    const LOCK_BADGE = "badge-shape.ytBadgeShapeSimpleBlueIcon path[d^=\"M6 .5A2.5 2.5 0 003.5 3v1.5\"]";
 
     // "Free with ads" shares BADGE_STYLE_TYPE_YPC with paid titles (seen October 2026), so only
     // its text keeps it visible.
@@ -220,6 +226,7 @@
     // cannot parse, which would otherwise switch off every rule at once.
     const css = [
         ...CONTAINERS.map((container) => container + ":has(" + BADGE + ")"),
+        ...CONTAINERS.map((container) => container + ":has(" + LOCK_BADGE + ")"),
         ...PROMO_SECTIONS.map((section) => "ytd-rich-section-renderer:has(" + section + ")"),
         ...MEMBERSHIP_PROMOS,
         "[" + ATTR + "]"
@@ -231,6 +238,12 @@
         (document.head || document.documentElement).appendChild(style);
     };
 
+    // The icon name has been seen at icon.iconType and at ytIcon.sources[0].clientResource
+    // .imageName. Searching the whole badge, which is a few keys deep at most, also covers
+    // wherever YouTube moves it next.
+    const namesLock = (node, depth) => node === "LOCK"
+        || (node !== null && typeof node === "object" && depth < 8 && Object.values(node).some((value) => namesLock(value, depth + 1)));
+
     // Covers both badge shapes: badgeViewModel { badgeStyle, badgeText } and the older
     // metadataBadgeRenderer { style, label }.
     const badgeHides = (node) => {
@@ -241,8 +254,7 @@
         if (MEMBERS_STYLE.test(style)) {
             return true;
         }
-        const icon = node.icon?.iconType || node.iconName || node.ytIcon?.sources?.[0]?.clientResource?.imageName;
-        if (LOCKED_STYLE.test(style) && icon === "LOCK") {
+        if (LOCKED_STYLE.test(style) && namesLock(node, 0)) {
             return true;
         }
         const text = node.badgeText || node.label || "";
